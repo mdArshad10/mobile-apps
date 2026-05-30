@@ -1,0 +1,287 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+    />
+
+    <!-- Monaco Editor from CDN -->
+    <link
+      rel="stylesheet"
+      data-name="vs/editor/editor.main"
+      href="https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/editor/editor.main.css"
+    />
+
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        background-color: #1e1e1e;
+        /* Prevent iOS callout / text selection popups interfering */
+        -webkit-touch-callout: none;
+        -webkit-user-select: none;
+      }
+      #container {
+        height: 100%;
+        width: 100%;
+      }
+      /* Monaco's own hidden textarea that receives keyboard input */
+      .monaco-editor .inputarea {
+        opacity: 0 !important;
+        /* Keep it in the flow so the OS keyboard still fires */
+        position: absolute !important;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="container"></div>
+
+    <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/loader.js"></script>
+    <script>
+      // ─── Configure Monaco loader ──────────────────────────────────────
+      require.config({
+        paths: {
+          vs: "https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs",
+        },
+      });
+
+      let editor;
+
+      function prepareEditorInput() {
+        var input = document.querySelector(".monaco-editor .inputarea");
+        if (!input) return null;
+
+        input.setAttribute("autocapitalize", "off");
+        input.setAttribute("autocomplete", "off");
+        input.setAttribute("autocorrect", "off");
+        input.setAttribute("spellcheck", "false");
+
+        return input;
+      }
+
+      function focusEditorFromGesture() {
+        if (!editor) return;
+
+        editor.focus();
+
+        // Monaco types into a hidden textarea. Android cannot open the
+        // WebView keyboard from React Native, so the DOM textarea must be
+        // focused during a real user gesture. Synthetic pointer events can
+        // move the caret, but they do not reliably open the IME by themselves.
+        var input = prepareEditorInput();
+        if (!input) return;
+
+        try {
+          input.focus({ preventScroll: true });
+        } catch (_) {
+          input.focus();
+        }
+      }
+
+      function installGestureFocusBridge() {
+        var container = document.getElementById("container");
+        if (!container) return;
+
+        ["touchstart", "touchend", "pointerdown", "mousedown", "click"].forEach(
+          function (eventName) {
+            container.addEventListener(eventName, focusEditorFromGesture, {
+              passive: true,
+            });
+          }
+        );
+      }
+
+      // ─── Touch → Pointer event bridge ────────────────────────────────
+      // Monaco listens for mousedown/mousemove/mouseup and pointerdown/
+      // pointermove/pointerup to position the cursor and open the keyboard.
+      // On mobile WebViews the browser fires *touch* events, not pointer
+      // events, so Monaco never gets the signal. We synthesise matching
+      // PointerEvents from every TouchEvent so Monaco handles them normally.
+      (function installTouchBridge() {
+        var TOUCH_TO_POINTER = {
+          touchstart: "pointerdown",
+          touchmove: "pointermove",
+          touchend: "pointerup",
+          touchcancel: "pointercancel",
+        };
+
+        Object.keys(TOUCH_TO_POINTER).forEach(function (touchType) {
+          var pointerType = TOUCH_TO_POINTER[touchType];
+          document.addEventListener(
+            touchType,
+            function (e) {
+              // Only translate single-finger gestures
+              var touches = e.changedTouches || e.touches;
+              if (!touches || touches.length === 0) return;
+
+              var t = touches[0];
+              var target = t.target || e.target;
+
+              // Fire a matching PointerEvent on the same target
+              try {
+                var ptr = new PointerEvent(pointerType, {
+                  bubbles: true,
+                  cancelable: true,
+                  pointerId: 1,
+                  pointerType: "touch",
+                  isPrimary: true,
+                  clientX: t.clientX,
+                  clientY: t.clientY,
+                  screenX: t.screenX,
+                  screenY: t.screenY,
+                  pageX: t.pageX,
+                  pageY: t.pageY,
+                  pressure: pointerType === "pointerup" ? 0 : 0.5,
+                  buttons: pointerType === "pointerup" ? 0 : 1,
+                  button: pointerType === "pointerup" ? 0 : 0,
+                });
+                target.dispatchEvent(ptr);
+              } catch (err) {
+                // PointerEvent not available in old WebViews — fall back to
+                // synthetic MouseEvent so Monaco still gets click signals
+                var mouseType =
+                  pointerType === "pointerdown"
+                    ? "mousedown"
+                    : pointerType === "pointerup"
+                    ? "mouseup"
+                    : "mousemove";
+                var me = new MouseEvent(mouseType, {
+                  bubbles: true,
+                  cancelable: true,
+                  clientX: t.clientX,
+                  clientY: t.clientY,
+                  screenX: t.screenX,
+                  screenY: t.screenY,
+                  buttons: mouseType === "mouseup" ? 0 : 1,
+                  button: 0,
+                });
+                target.dispatchEvent(me);
+              }
+
+              // After a touchend synthesise a click so Monaco positions the
+              // cursor (the pointer bridge alone doesn't always move the caret)
+              if (touchType === "touchend") {
+                try {
+                  target.dispatchEvent(
+                    new MouseEvent("click", {
+                      bubbles: true,
+                      cancelable: true,
+                      clientX: t.clientX,
+                      clientY: t.clientY,
+                    })
+                  );
+                } catch (_) {}
+              }
+            },
+            // passive:false lets us call preventDefault() if needed but we
+            // deliberately do NOT call it — we want the browser to also fire
+            // its native events so the OS keyboard still appears.
+            { passive: true }
+          );
+        });
+      })();
+
+      // ─── Initialize editor ───────────────────────────────────────────
+      require(["vs/editor/editor.main"], function () {
+        editor = monaco.editor.create(document.getElementById("container"), {
+          value:
+            '// Welcome to Monaco Editor in React Native!\nfunction hello() {\n\tconsole.log("Hello from Expo!");\n}',
+          language: "javascript",
+          theme: "vs-dark",
+          automaticLayout: true,
+          minimap: { enabled: false },
+          scrollBeyondLastLine: false,
+          fontSize: 14,
+          lineNumbers: "on",
+          roundedSelection: false,
+          readOnly: false,
+          cursorStyle: "line",
+          // Mobile-friendly options
+          quickSuggestions: false,      // popups don't work well on mobile
+          parameterHints: { enabled: false },
+          suggestOnTriggerCharacters: false,
+          acceptSuggestionOnEnter: "off",
+          tabCompletion: "off",
+          wordBasedSuggestions: "off",
+          // Prevent horizontal scroll fighting with parent
+          wordWrap: "on",
+          scrollbar: {
+            vertical: "auto",
+            horizontal: "hidden",
+            handleMouseWheel: false,   // let parent ScrollView handle wheel
+          },
+        });
+
+        prepareEditorInput();
+        installGestureFocusBridge();
+
+        // Notify React Native that editor is ready
+        if (window.ReactNativeWebView) {
+          window.ReactNativeWebView.postMessage(
+            JSON.stringify({ type: "editor-ready" })
+          );
+        }
+
+        // Listen for content changes
+        editor.onDidChangeModelContent(function () {
+          if (window.ReactNativeWebView) {
+            window.ReactNativeWebView.postMessage(
+              JSON.stringify({
+                type: "content-change",
+                value: editor.getValue(),
+              })
+            );
+          }
+        });
+      });
+
+      // ─── Handle messages from React Native ───────────────────────────
+      window.addEventListener("message", function (event) {
+        try {
+          var message = JSON.parse(event.data);
+          switch (message.type) {
+            case "set-value":
+              if (editor) editor.setValue(message.value);
+              break;
+            case "get-value":
+              if (editor && window.ReactNativeWebView) {
+                window.ReactNativeWebView.postMessage(
+                  JSON.stringify({
+                    type: "current-value",
+                    value: editor.getValue(),
+                  })
+                );
+              }
+              break;
+            case "set-language":
+              if (editor) {
+                monaco.editor.setModelLanguage(
+                  editor.getModel(),
+                  message.language
+                );
+              }
+              break;
+            case "set-theme":
+              if (editor) monaco.editor.setTheme(message.theme);
+              break;
+            case "insert-text":
+              if (editor) {
+                var selection = editor.getSelection();
+                editor.executeEdits("insert-text", [
+                  { range: selection, text: message.text, forceMoveMarkers: true },
+                ]);
+              }
+              break;
+          }
+        } catch (err) {
+          console.error("Error handling RN message:", err);
+        }
+      });
+    </script>
+  </body>
+</html>
